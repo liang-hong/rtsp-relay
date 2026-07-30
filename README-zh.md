@@ -10,28 +10,23 @@
 
 ```
 rtsp-relay/
-└── rtsp-relay.py    # 主程序（单文件，无外部依赖）
+├─ rtsp-relay.py      # 主程序（单文件，无外部依赖）
+├─ rtsp-relay.service # rtsp 转发服务配置文件
+├─ mediamtx.service   # MediaMTX 服务配置文件
+└─ README-zh.md       # readme
 ```
 
-### 1.2 模块划分（单文件内逻辑分层）
+### 1.2 常用可更改参数
 
-| 区域 | 位置 | 职责 |
+| 常量名 | 默认值 | 说明 |
 |---|---|---|
-| **退出码常量** | L13–L18 | EXIT_OK=0（正常退出）、EXIT_PREFLIGHT=2（预检永久失败） |
-| **常量配置** | L20–L33 | 输入 RTSP 地址、MediaMTX 端点、默认码率 500 kbps、重连间隔 5s |
-| **预检清单** | L35–L49 | GST_BIN 名称、REQUIRED_ELEMENTS 8 个元素列表、PROBE_TIMEOUT 1s |
-| **全局状态** | L51–L54 | `proc`(子进程句柄)、`shutdown`(退出标志) |
-| **参数解析** | `parse_args()` L57–L62 | 解析唯一 CLI 参数 `--bitrate` |
-| **永久预检** | `preflight_check()` L65–L100 | gst-launch-1.0 二进制 + 8 个插件，失败 exit(2) 不重试 |
-| **TCP 探针辅助** | `_tcp_probe(host, port)` L103–L110 | 1 秒超时 TCP connect，端口开放返回 True |
-| **MediaMTX 探针** | `mediamtx_ready()` L113–L115 | 探 `127.0.0.1:1935` 端口，自启时序问题排错 |
-| **摄像头探针** | `camera_reachable()` L118–L125 | 从 URL 解析 host:port 探 192.168.144.25:8554 |
-| **IP 查找** | `find_lan_ip()` L128–L161 | 三级降级查找 192.168.5.x 网卡地址 |
-| **ioctl 辅助** | `_get_ip_from_iface()` L165–L176 | 直接 ioctl 读指定接口 IPv4 |
-| **Pipeline 构建** | `build_pipeline()` L180–L213 | H265 RTSP → NVDEC → NVENC H264 → RTMP 命令行数组 |
-| **子进程管理** | `stop_proc()` L216–L237 | 三级停止：SIGINT 5s → SIGTERM 3s → SIGKILL |
-| **信号处理** | `handle_sigint()` L240–L246 | Ctrl+C / SIGTERM → 置退出标志 + 停子进程 |
-| **主循环** | `main()` L249–L328 | 预检 → IP → 探针 → 启动子进程 → 监控 → 掉线 5s 重连，永久重试 |
+| `INPUT_RTSP` | `rtsp://192.168.144.25:8554/main.264` | 输入摄像头 RTSP 地址（H.265/HEVC） |
+| `OUTPUT_PATH` | `camera` | MediaMTX 发布路径，决定客户端 URL 后缀 `/camera` |
+| `MEDIAMTX_HOST` | `127.0.0.1` | 本机 MediaMTX 地址（默认本机，一般不用改） |
+| `MEDIAMTX_RTSP_PORT` | `8554` | 给客户端拉流用的 RTSP 端口 |
+| `MEDIAMTX_RTMP_PORT` | `1935` | 本地推流到 MediaMTX 的 RTMP ingest 端口 |
+| `DEFAULT_BITRATE_KBPS` | `500` | 默认输出 H.264 码率（kbps），也可被命令行 `--bitrate N` 覆盖 |
+| `RECONNECT_DELAY` | `5` | 掉线后等待多少秒重连 |
 
 ### 1.3 设计模式：Python 管理 + GStreamer 子进程
 
@@ -142,26 +137,30 @@ SIGINT / SIGTERM
 | 系统 | Ubuntu 20.04 (Jetson Orin NX) | `cat /etc/os-release` |
 | Python | ≥ 3.8 | `python3 --version` |
 | GStreamer 1.0 | 1.16+，含 NV 插件 | `gst-launch-1.0 --version` |
-| nvv4l2decoder | 可用 | `gst-inspect-1.0 nvv4l2decoder \| head -3` |
-| nvv4l2h264enc | 可用 | `gst-inspect-1.0 nvv4l2h264enc \| head -3` |
-| rtmpsink | 可用 | `gst-inspect-1.0 rtmpsink \| head -3` |
 | MediaMTX | 已启动，监听 :8554/:1935 | `systemctl status mediamtx` |
 
 可选：`pip install netifaces`（若未安装将自动回退至 ioctl 方案）
 
+MediaMTX 安装流程：
+1. github下载二进制包 `mediamtx_*_linux_arm64.tar.gz`
+2. 进入下载目录，解压 `tar -xzf mediamtx_*_linux_arm64.tar.gz`
+3. 移动到系统 PATH，并删除临时文件 `sudo install mediamtx /usr/local/bin/`，`rm mediamtx`
+4. 移动yml配置文件到环境变量 `sudo mkdir /etc/mediamtx/; sudo mv mediamtx.yml /etc/mediamtx/`
+5. 可选，关闭mediamtx的moq服务 打开`/etc/mediamtx/mediamtx.yml`，找到moq，`true -> false`
+6. 配置系统服务 `sudo cp rtsp-relay.service /etc/lib/systemd/system/`
+7. 重启系统服务 `sudo systemctl daemon-reload`，`sudo systemctl enable --now rtsp-relay.service`
+8. 检查服务状态 `sudo systemctl status rtsp-relay.service`
+
 ### 3.2 启动命令
 
 ```bash
+chmod +x rtsp-relay.py
 # 最简方式（默认 500 kbps，如需修改请改 DEFAULT_BITRATE_KBPS 常量）
 python3 rtsp-relay.py
 
 # 指定码率
 python3 rtsp-relay.py --bitrate 700
 python3 rtsp-relay.py --bitrate 1200
-
-# 加执行权限后
-chmod +x rtsp-relay.py
-./rtsp-relay.py --bitrate 800
 ```
 
 ### 3.3 停止
@@ -197,14 +196,9 @@ chmod +x rtsp-relay.py
 - 缺失清单：`rtspsrc`, `rtph265depay`, `h265parse`, `nvv4l2decoder`, `nvv4l2h264enc`, `h264parse`, `flvmux`, `rtmpsink`
 - 失败：列出缺失元素并给出对应安装提示（NV 插件 / 普通插件）
 
-**为什么只跑 1 次？**
-这几项依赖（JetPack / apt 包）不会在运行中凭空出现。在开机自启场景如果每 5 秒刷一次 `apt install ...`，会把 journal 日志灌满。让 systemd 的 `Restart=on-failure + RestartPreventExitStatus=2` 来处理即可。
-
 ### 4.2 就绪探针 Readiness Probe（每轮 attempt 前跑）
 
 **触发时机**：进入 while 循环后，每次 `Popen` 启动子进程之前
-
-探针都是 1 秒超时的轻量 TCP connect，不发送任何协议请求，所以速度很快、副作用很小。
 
 #### 探针 A：MediaMTX RTMP ingest（127.0.0.1:1935）
 - 失败时输出：
@@ -220,9 +214,7 @@ chmod +x rtsp-relay.py
   probe: Camera 192.168.144.25:8554 -> NOT REACHABLE
     Hint: Camera unreachable. Check cable / 192.168.144.x route
   ```
-- 典型场景：无人机冷启动时摄像头还在初始化（等 10–20 秒正常）；网线/电源线松脱；192.168.144.x 网段路由尚未就绪
-
-**注意**：探针失败只是打印提示 + Hint，**仍照常启动 gst 子进程**。因为 TCP 端口打开 ≠ RTSP 服务就绪，gst-launch 自己的 rtspsrc 握手失败才是最终依据。探针只做"早发现早提示"用。
+- 典型场景：无人机冷启动时摄像头还在初始化；网线/电源线松脱；192.168.144.x 网段路由尚未就绪
 
 ---
 
@@ -280,7 +272,7 @@ sudo systemctl enable --now rtsp-relay.service
 
 运维命令：
 ```bash
-sudo systemctl status rtsp-relay.service       # 状态
+sudo systemctl status rtsp-relay.service        # 状态
 journalctl -u rtsp-relay.service -f             # 实时日志
 sudo systemctl restart rtsp-relay.service       # 重启（改 --bitrate 后）
 sudo systemctl disable --now rtsp-relay.service # 停+禁用自启
