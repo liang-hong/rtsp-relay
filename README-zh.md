@@ -235,47 +235,25 @@ python3 rtsp-relay.py --bitrate 1200
 
 **优点**：不需要登录桌面；可配置 `After=mediamtx.service` 避免时序问题；日志查 `journalctl -u rtsp-relay`。
 
-新建 `/etc/systemd/system/rtsp-relay.service`：
-```ini
-[Unit]
-Description=RTSP Relay (NVDEC H265 -> NVENC H264 -> MediaMTX)
-Documentation=file:///home/nvidia/rtsp-relay/README-zh.md
-# 关键：等网络 + mediamtx 就绪再启动，否则 probe 会一直 NOT READY
-After=network-online.target mediamtx.service
-Wants=network-online.target mediamtx.service
-
-[Service]
-Type=simple
-User=nvidia
-WorkingDirectory=/home/nvidia/rtsp-relay
-# 可按需修改 --bitrate；不用参数则走 DEFAULT_BITRATE_KBPS 常量
-ExecStart=/usr/bin/python3 /home/nvidia/rtsp-relay/rtsp-relay.py --bitrate 500
-Restart=on-failure
-RestartSec=8
-# 永久失败（预检 exit 2）不重试，避免日志刷屏
-RestartPreventExitStatus=2
-StandardOutput=journal
-StandardError=journal
-# 收到 systemctl stop 时走 SIGTERM → 信号处理器 → SIGINT 给 gst → EOS 停
-KillSignal=SIGTERM
-TimeoutStopSec=12
-
-[Install]
-WantedBy=multi-user.target
+```bash
+# 复制 rtsp-relay.service 到 /etc/systemd/system/
+sudo cp rtsp-relay.service /etc/systemd/system/
 ```
 
-启用命令：
+启用服务：
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now rtsp-relay.service
 ```
 
-运维命令：
+运维服务：
 ```bash
 sudo systemctl status rtsp-relay.service        # 状态
-journalctl -u rtsp-relay.service -f             # 实时日志
 sudo systemctl restart rtsp-relay.service       # 重启（改 --bitrate 后）
 sudo systemctl disable --now rtsp-relay.service # 停+禁用自启
+# 如需检修查看运行日志，则停止服务后手动运行脚本查看输出
+sudo systemctl stop rtsp-relay.service
+python3 /home/nvidia/rtsp-relay/rtsp-relay.py --bitrate 500
 ```
 
 ### 6.2 备选：GNOME Startup Applications（桌面登录后才启动）

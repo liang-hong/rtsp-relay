@@ -15,8 +15,8 @@ Restart=on-failure
 RestartSec=8
 # 永久失败（预检 exit 2）不重试，避免日志刷屏
 RestartPreventExitStatus=2
-StandardOutput=journal
-StandardError=journal
+StandardOutput=null
+StandardError=null
 # 收到 systemctl stop 时走 SIGTERM → 信号处理器 → SIGINT 给 gst → EOS 停
 KillSignal=SIGTERM
 TimeoutStopSec=12
