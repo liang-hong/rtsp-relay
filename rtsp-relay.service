@@ -1,0 +1,25 @@
+[Unit]
+Description=RTSP Relay (NVDEC H265 -> NVENC H264 -> MediaMTX)
+Documentation=file:///home/nvidia/rtsp-relay/README-zh.md
+# 关键：等网络 + mediamtx 就绪再启动，否则 probe 会一直 NOT READY
+After=network-online.target mediamtx.service
+Wants=network-online.target mediamtx.service
+
+[Service]
+Type=simple
+User=nvidia
+WorkingDirectory=/home/nvidia/rtsp-relay
+# 可按需修改 --bitrate；不用参数则走 DEFAULT_BITRATE_KBPS 常量
+ExecStart=/usr/bin/python3 /home/nvidia/rtsp-relay/rtsp-relay.py --bitrate 500
+Restart=on-failure
+RestartSec=8
+# 永久失败（预检 exit 2）不重试，避免日志刷屏
+RestartPreventExitStatus=2
+StandardOutput=journal
+StandardError=journal
+# 收到 systemctl stop 时走 SIGTERM → 信号处理器 → SIGINT 给 gst → EOS 停
+KillSignal=SIGTERM
+TimeoutStopSec=12
+
+[Install]
+WantedBy=multi-user.target
