@@ -280,9 +280,9 @@ sudo systemctl enable --now rtsp-relay.service
 
 运维命令：
 ```bash
-sudo systemctl status rtsp-relay       # 状态
-journalctl -u rtsp-relay -f             # 实时日志
-sudo systemctl restart rtsp-relay       # 重启（改 --bitrate 后）
+sudo systemctl status rtsp-relay.service       # 状态
+journalctl -u rtsp-relay.service -f             # 实时日志
+sudo systemctl restart rtsp-relay.service       # 重启（改 --bitrate 后）
 sudo systemctl disable --now rtsp-relay.service # 停+禁用自启
 ```
 
