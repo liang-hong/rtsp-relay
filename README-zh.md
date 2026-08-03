@@ -8,9 +8,9 @@
 
 推荐使用：`systemd + gst-launch-1.0 + MediaMTX`
 
-### 1. 文件需求
+### 1. 文件与依赖
 
-仓库中主要文件：
+仓库中所需文件：
 
 ```text
 rtsp-relay/
@@ -20,14 +20,14 @@ rtsp-relay/
 └─ README-zh.md
 ```
 
-系统需具备：
+系统依赖：
 
 - Jetson Orin NX / Ubuntu 20.04
 - `gst-launch-1.0`
 - `nvv4l2decoder`
 - `nvv4l2h264enc`
 
-快速检查：
+检查方法：
 
 ```bash
 gst-launch-1.0 --version
@@ -123,13 +123,13 @@ MediaMTX 安装方式与推荐方案相同。
 手动运行：
 
 ```bash
-python3 /home/nvidia/rtsp-relay/rtsp-relay.py --bitrate 500
+python3 rtsp-relay.py --bitrate 500
 ```
 
 安装 service：
 
 ```bash
-sudo cp /home/nvidia/rtsp-relay/rtsp-relay.service /etc/systemd/system/
+sudo cp rtsp-relay.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now rtsp-relay.service
 ```
@@ -138,12 +138,12 @@ sudo systemctl enable --now rtsp-relay.service
 
 可改位置有两处：
 
-1. `/home/nvidia/rtsp-relay/rtsp-relay.py`
+1. `rtsp-relay.py`
    - `INPUT_RTSP`
    - `OUTPUT_PATH`
    - `DEFAULT_BITRATE_KBPS`
 
-2. `/home/nvidia/rtsp-relay/rtsp-relay.service`
+2. `rtsp-relay.service`
    - `ExecStart=... --bitrate 500`
 
 这个方案需要同时维护脚本常量和 service 参数，所以仅作为备用。
