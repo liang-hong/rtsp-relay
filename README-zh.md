@@ -147,9 +147,9 @@ MediaMTX 安装流程：
 3. 移动到系统 PATH，并删除临时文件 `sudo install mediamtx /usr/local/bin/`，`rm mediamtx`
 4. 移动yml配置文件到环境变量 `sudo mkdir /etc/mediamtx/; sudo mv mediamtx.yml /etc/mediamtx/`
 5. 可选，关闭mediamtx的moq服务 打开`/etc/mediamtx/mediamtx.yml`，找到moq，`true -> false`
-6. 配置系统服务 `sudo cp rtsp-relay.service /etc/lib/systemd/system/`
-7. 重启系统服务 `sudo systemctl daemon-reload`，`sudo systemctl enable --now rtsp-relay.service`
-8. 检查服务状态 `sudo systemctl status rtsp-relay.service`
+6. 配置系统服务 `sudo cp mediamtx.service /etc/systemd/system/`
+7. 重启系统服务 `sudo systemctl daemon-reload`，`sudo systemctl enable --now mediamtx.service`
+8. 检查服务状态 `sudo systemctl status mediamtx.service`
 
 ### 3.2 启动命令
 
