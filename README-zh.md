@@ -1,270 +1,149 @@
 # RTSP Relay 说明书
 
-基于 NVIDIA Jetson Orin NX 硬件编解码的 RTSP 转码中继程序。将 H.265 摄像头流通过 NVDEC/NVENC 硬件转码为 H.264，推送到本机 MediaMTX，供局域网客户端拉流。
+本仓库用于在 Jetson Orin NX 上将摄像头 `RTSP/H.265` 转为 `H.264`，再通过本机 MediaMTX 对外发布。
 
 ---
 
-## 一、程序结构
+## 一、推荐方案
 
-### 1.1 文件构成
+推荐使用：`systemd + gst-launch-1.0 + MediaMTX`
 
-```
+### 1. 文件需求
+
+仓库中主要文件：
+
+```text
 rtsp-relay/
-├─ rtsp-relay.py      # 主程序（单文件，无外部依赖）
-├─ rtsp-relay.service # rtsp 转发服务配置文件
-├─ mediamtx.service   # MediaMTX 服务配置文件
-└─ README-zh.md       # readme
+├─ rtsp-relay-gst.service
+├─ mediamtx.service
+├─ mediamtx_v1.19.3_linux_arm64.tar.gz
+└─ README-zh.md
 ```
 
-### 1.2 常用可更改参数
+系统需具备：
 
-| 常量名 | 默认值 | 说明 |
-|---|---|---|
-| `INPUT_RTSP` | `rtsp://192.168.144.25:8554/main.264` | 输入摄像头 RTSP 地址（H.265/HEVC） |
-| `OUTPUT_PATH` | `camera` | MediaMTX 发布路径，决定客户端 URL 后缀 `/camera` |
-| `MEDIAMTX_HOST` | `127.0.0.1` | 本机 MediaMTX 地址（默认本机，一般不用改） |
-| `MEDIAMTX_RTSP_PORT` | `8554` | 给客户端拉流用的 RTSP 端口 |
-| `MEDIAMTX_RTMP_PORT` | `1935` | 本地推流到 MediaMTX 的 RTMP ingest 端口 |
-| `DEFAULT_BITRATE_KBPS` | `500` | 默认输出 H.264 码率（kbps），也可被命令行 `--bitrate N` 覆盖 |
-| `RECONNECT_DELAY` | `5` | 掉线后等待多少秒重连 |
+- Jetson Orin NX / Ubuntu 20.04
+- `gst-launch-1.0`
+- `nvv4l2decoder`
+- `nvv4l2h264enc`
 
-### 1.3 设计模式：Python 管理 + GStreamer 子进程
-
-- Python 负责：参数、IP 查找、监控、重连、退出
-- GStreamer (`gst-launch-1.0`) 负责：RTSP 拉流 → 硬件解码 → 硬件编码 → RTMP 推流
-- 隔离：GStreamer 崩溃不影响 Python 主循环，重启策略简单可靠
-
----
-
-## 二、处理流程
-
-### 2.1 整体链路
-
-```
-摄像头（H.265 1280×720）
-    │
-    ▼  rtsp://192.168.144.25:8554/main.264
-RTSP 拉流 (rtspsrc, TCP)
-    │  RTP H265
-    ▼
-rtph265depay → h265parse
-    │  ES H265
-    ▼
-──────── NVDEC 硬件解码（Jetson）────────
-nvv4l2decoder
-    │  NV12 NVMM memory
-    ▼
-capsfilter (video/x-raw(memory:NVMM),format=NV12)
-    │
-    ▼
-──────── NVENC 硬件编码（Jetson）────────
-nvv4l2h264enc (bitrate, Main, UltraFast, IDR=60)
-    │  H.264 码流
-    ▼
-h264parse (config-interval=1, 每帧注入 SPS/PPS)
-    │
-    ▼
-flvmux (streamable=true, FLV 封装)
-    │  FLV over TCP
-    ▼
-rtmpsink  ──▶  MediaMTX (localhost:1935/camera)
-                    │
-                    ■── RTSP   → rtsp://192.168.5.x:8554/camera   ← 客户端
-                    ■── HLS    → http://192.168.5.x:8888/camera/index.m3u8
-                    ■── WebRTC → http://192.168.5.x:8889/camera
-```
-
-### 2.2 主循环时序
-
-```
-启动
-  │
-  ├─ parse_args()           读 --bitrate
-  ├─ 注册 SIGINT/SIGTERM
-  │
-  ├─ ═══ preflight (仅运行 1 次) ═══
-  │     ├─ shutil.which(gst-launch-1.0)         二进制存在？
-  │     └─ 对 8 个元素分别跑 gst-inspect-1.0   插件全部加载？
-  │           ├─ 全部通过 → 继续
-  │           └─ 任一缺失 → 打印 FAIL + 安装提示
-  │                         sys.exit(2) 不重试
-  │
-  ├─ find_lan_ip()          打印输出 URL (RTSP/HLS)
-  ├─ build_pipeline()       生成命令行数组
-  │
-  ▼ 永久重试 while not shutdown:
-  ├─ attempt++
-  ├─ ═══ readiness probe (每次 attempt) ═══
-  │     ├─ mediamtx_ready()  TCP 127.0.0.1:1935  OK / NOT READY + Hint
-  │     └─ camera_reachable() TCP 192.168.144.25:8554 OK / NOT REACHABLE + Hint
-  │
-  ├─ Popen(gst-launch-1.0 ...)  ← 子进程
-  │     │
-  │     └─ proc.wait()          阻塞等待退出
-  │
-  ├─ if shutdown → break + Goodbye + exit(0)
-  └─ else:
-        打印退出码
-        等待 5 秒（0.1s×50 细分，可快速响应 Ctrl+C）
-        → 回到循环头重试
-```
-
-### 2.3 子进程停止时序（Ctrl+C 触发）
-
-```
-SIGINT / SIGTERM
-  │
-  ├─ shutdown = True
-  ├─ stop_proc():
-  │     ├─ proc.poll() is alive?
-  │     │    ├─ send_signal(SIGINT)   ← -e 让 gst-launch 发 EOS 停
-  │     │    │    wait 5s → 超时
-  │     │    ├─ terminate()           ← SIGTERM
-  │     │    │    wait 3s → 超时
-  │     │    └─ kill()                ← SIGKILL 保底
-  │     └─ (异常兜底) 最后再一次 kill()
-  └─ proc = None
-```
-
----
-
-## 三、使用方法
-
-### 3.1 前置依赖
-
-| 项目 | 要求 | 检查命令 |
-|---|---|---|
-| 系统 | Ubuntu 20.04 (Jetson Orin NX) | `cat /etc/os-release` |
-| Python | ≥ 3.8 | `python3 --version` |
-| GStreamer 1.0 | 1.16+，含 NV 插件 | `gst-launch-1.0 --version` |
-| MediaMTX | 已启动，监听 :8554/:1935 | `systemctl status mediamtx` |
-
-可选：`pip install netifaces`（若未安装将自动回退至 ioctl 方案）
-
-MediaMTX 安装流程：
-1. github下载二进制包 `mediamtx_*_linux_arm64.tar.gz`
-2. 进入下载目录，解压 `tar -xzf mediamtx_*_linux_arm64.tar.gz`
-3. 移动到系统 PATH，并删除临时文件 `sudo install mediamtx /usr/local/bin/`，`rm mediamtx`
-4. 移动yml配置文件到环境变量 `sudo mkdir /etc/mediamtx/; sudo mv mediamtx.yml /etc/mediamtx/`
-5. 可选，关闭mediamtx的moq服务 打开`/etc/mediamtx/mediamtx.yml`，找到moq，`true -> false`
-6. 配置系统服务 `sudo cp mediamtx.service /etc/systemd/system/`
-7. 重启系统服务 `sudo systemctl daemon-reload`，`sudo systemctl enable --now mediamtx.service`
-8. 检查服务状态 `sudo systemctl status mediamtx.service`
-
-### 3.2 启动命令
+快速检查：
 
 ```bash
-chmod +x rtsp-relay.py
-# 最简方式（默认 500 kbps，如需修改请改 DEFAULT_BITRATE_KBPS 常量）
-python3 rtsp-relay.py
-
-# 指定码率
-python3 rtsp-relay.py --bitrate 700
-python3 rtsp-relay.py --bitrate 1200
+gst-launch-1.0 --version
+gst-inspect-1.0 nvv4l2decoder
+gst-inspect-1.0 nvv4l2h264enc
 ```
 
-### 3.3 停止
+### 2. 安装与使用
 
-按 `Ctrl+C` 即可，脚本会逐级关闭 GStreamer 子进程后打印 `[rtsp-relay] Goodbye.`。
-
-### 3.4 客户端播放
-
-| 协议 | 地址 | 播放器 |
-|---|---|---|
-| RTSP | `rtsp://192.168.5.61:8554/camera` | VLC、ffplay、gst-play-1.0 |
-| HLS | `http://192.168.5.61:8888/camera/index.m3u8` | 浏览器、VLC |
-| WebRTC | `http://192.168.5.61:8889/camera` | 浏览器（MediaMTX 内置页） |
-
----
-
-## 四、启动检查机制（新增）
-
-本脚本内置**两级启动检查**，专门为开机自启场景（systemd / Startup Applications）而设计，解决两类典型问题：
-1. **永久故障**（如 JetPack 升级弄丢 NV 插件、PATH 缺 gst）：立即退出并返回明确码，不做无意义重试
-2. **启动时序**（如 mediamtx 没起来、网卡未就绪、摄像头电源没开）：给出明确提示，再走正常 5 秒重连
-
-### 4.1 永久预检 Preflight（只运行 1 次，不通过 → exit 2）
-
-**触发时机**：`main()` 开头，`parse_args()` 之后、`find_lan_ip()` 之前
-
-**检查项 1：gst-launch-1.0 二进制存在**
-- 方法：`shutil.which("gst-launch-1.0")`
-- 失败：打印 PREFLIGHT FAIL + 安装提示
-
-**检查项 2：8 个 GStreamer 必需元素全部可用**
-- 对 `REQUIRED_ELEMENTS` 列表每项各调一次 `gst-inspect-1.0 <elem>`，返回码 0 视为通过
-- 缺失清单：`rtspsrc`, `rtph265depay`, `h265parse`, `nvv4l2decoder`, `nvv4l2h264enc`, `h264parse`, `flvmux`, `rtmpsink`
-- 失败：列出缺失元素并给出对应安装提示（NV 插件 / 普通插件）
-
-### 4.2 就绪探针 Readiness Probe（每轮 attempt 前跑）
-
-**触发时机**：进入 while 循环后，每次 `Popen` 启动子进程之前
-
-#### 探针 A：MediaMTX RTMP ingest（127.0.0.1:1935）
-- 失败时输出：
-  ```
-  probe: MediaMTX RTMP 127.0.0.1:1935 -> NOT READY
-    Hint: MediaMTX not ready. Wait 5s or run: systemctl status mediamtx
-  ```
-- 典型场景：systemd 忘写 `After=mediamtx.service`；或 mediamtx 自己崩溃重启中
-
-#### 探针 B：摄像头 RTSP 端口（192.168.144.25:8554）
-- 失败时输出：
-  ```
-  probe: Camera 192.168.144.25:8554 -> NOT REACHABLE
-    Hint: Camera unreachable. Check cable / 192.168.144.x route
-  ```
-- 典型场景：无人机冷启动时摄像头还在初始化；网线/电源线松脱；192.168.144.x 网段路由尚未就绪
-
----
-
-## 五、退出码约定（配合自启策略）
-
-| 退出码 | 含义 | 触发条件 | 建议自启策略 |
-|---|---|---|---|
-| **0** (EXIT_OK) | 正常退出 | 用户 Ctrl+C 或 SIGTERM 信号 | 不重启（Restart=on-failure 即可） |
-| **2** (EXIT_PREFLIGHT) | 预检永久失败 | gst 二进制/任意 8 个插件缺失 | **禁止重试**（`RestartPreventExitStatus=2`），修环境后手动启动 |
-| **1** / 其他 | 启动异常 | Popen 抛其它非 FileNotFoundError（极端情况） | 让 systemd 按 Restart=on-failure 重试 |
-| **124** | 被外部 timeout(1) 杀 | 手动测试时用了 `timeout N python3 ...` | 与自启无关 |
-
----
-
-## 六、开机自启配置（两种方式）
-
-### 6.1 推荐：systemd service（无头启动、随网络/服务就绪）
-
-**优点**：不需要登录桌面；可配置 `After=mediamtx.service` 避免时序问题；日志查 `journalctl -u rtsp-relay`。
+#### 2.1 安装仓库中的 MediaMTX
 
 ```bash
-# 复制 rtsp-relay.service 到 /etc/systemd/system/
-sudo cp rtsp-relay.service /etc/systemd/system/
+# 拉取仓库
+cd ~
+git clone http://ub20tglh.local:3000/ub20tg/rtsp-relay.git
+cd rtsp-relay
+# 安装 MediaMTX
+tar -xzf mediamtx_v1.19.3_linux_arm64.tar.gz
+sudo install mediamtx /usr/local/bin/
+sudo mkdir -p /etc/mediamtx
+sudo mv mediamtx.yml /etc/mediamtx/
+# 安装 MediaMTX 服务
+sudo cp mediamtx.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now mediamtx.service
 ```
 
-启用服务：
+检查：
+
 ```bash
+systemctl status mediamtx.service
+```
+
+#### 2.2 安装并启动转发服务
+
+```bash
+sudo cp rtsp-relay-gst.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now rtsp-relay-gst.service
+```
+
+检查：
+
+```bash
+systemctl status rtsp-relay-gst.service
+```
+
+常用命令：
+
+```bash
+sudo systemctl restart rtsp-relay-gst.service # 重启服务
+sudo systemctl stop rtsp-relay-gst.service # 停止服务
+journalctl -u rtsp-relay-gst.service -n 50 # 查看日志
+```
+
+视频流拉流/查看地址：
+- RTSP: `rtsp://<Jetson_IP>:8554/camera`
+- HLS: `http://<Jetson_IP>:8888/camera/index.m3u8`
+- WebRTC: `http://<Jetson_IP>:8889/camera`
+
+### 3. 可修改的重要参数
+
+修改 `rtsp-relay-gst.service` 里的 `ExecStart=`：
+
+- 输入地址：`location=rtsp://192.168.144.25:8554/main.264`
+- 输出码率：`bitrate=500000`
+- 输出路径：`rtmp://127.0.0.1:1935/camera`
+- 拉流延迟：`latency=200`
+
+修改后重新安装并启动转发服务
+
+---
+
+## 二、备用方案
+
+备用方案为：`Python + gst-launch-1.0 + MediaMTX`
+
+### 1. 文件需求
+
+```text
+rtsp-relay/
+├─ rtsp-relay.py
+├─ rtsp-relay.service
+├─ mediamtx.service
+├─ mediamtx_v1.19.3_linux_arm64.tar.gz
+└─ README-zh.md
+```
+
+### 2. 安装与使用
+
+MediaMTX 安装方式与推荐方案相同。
+
+手动运行：
+
+```bash
+python3 /home/nvidia/rtsp-relay/rtsp-relay.py --bitrate 500
+```
+
+安装 service：
+
+```bash
+sudo cp /home/nvidia/rtsp-relay/rtsp-relay.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now rtsp-relay.service
 ```
 
-运维服务：
-```bash
-sudo systemctl status rtsp-relay.service        # 状态
-sudo systemctl restart rtsp-relay.service       # 重启（改 --bitrate 后）
-sudo systemctl disable --now rtsp-relay.service # 停+禁用自启
-# 如需检修查看运行日志，则停止服务后手动运行脚本查看输出
-sudo systemctl stop rtsp-relay.service
-python3 /home/nvidia/rtsp-relay/rtsp-relay.py --bitrate 500
-```
+### 3. 可修改的重要参数
 
-### 6.2 备选：GNOME Startup Applications（桌面登录后才启动）
+可改位置有两处：
 
-适用场景：有显示器/桌面会话，需要手动登录后启动。
+1. `/home/nvidia/rtsp-relay/rtsp-relay.py`
+   - `INPUT_RTSP`
+   - `OUTPUT_PATH`
+   - `DEFAULT_BITRATE_KBPS`
 
-1. 打开 **Startup Applications** 应用
-2. 点 Add：
-   - **Name**：RTSP Relay
-   - **Command**：`/usr/bin/python3 /home/nvidia/rtsp-relay/rtsp-relay.py --bitrate 500`
-   - **Comment**：NVDEC+NVENC RTSP 转码中继
-3. 保存，下次登录桌面会自动启动
+2. `/home/nvidia/rtsp-relay/rtsp-relay.service`
+   - `ExecStart=... --bitrate 500`
 
-**缺点**：必须等 nvidia 用户登录桌面后才启动，无头/远程设备不推荐。
+这个方案需要同时维护脚本常量和 service 参数，所以仅作为备用。

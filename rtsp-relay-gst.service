@@ -1,0 +1,27 @@
+[Unit]
+Description=RTSP Relay via GStreamer (NVDEC H265 -> NVENC H264 -> MediaMTX)
+Documentation=file:///home/nvidia/rtsp-relay/README-zh.md
+After=network-online.target mediamtx.service
+Wants=network-online.target mediamtx.service
+
+[Service]
+Type=simple
+User=nvidia
+WorkingDirectory=/home/nvidia/rtsp-relay
+ExecStart=/usr/bin/gst-launch-1.0 -q -e \
+  rtspsrc location=rtsp://192.168.144.25:8554/main.264 latency=200 protocols=tcp ! \
+  rtph265depay ! \
+  h265parse ! \
+  nvv4l2decoder ! \
+  "video/x-raw(memory:NVMM),format=NV12" ! \
+  nvv4l2h264enc bitrate=500000 preset-level=1 profile=2 iframeinterval=60 ! \
+  h264parse config-interval=1 ! \
+  flvmux streamable=true ! \
+  rtmpsink location=rtmp://127.0.0.1:1935/camera
+Restart=always
+RestartSec=5
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
