@@ -1,0 +1,15 @@
+# Gitea -> GitHub 同步配置（仓库级）
+# 本文件位于 orphan 分支 sync-config 的根目录；该分支只存放本配置，
+# 不与代码分支合并，代码分支上的 .github-sync.yml 不再被读取。
+
+github:
+  # enable / suspend / disable / remove
+  #   enable  - 创建并保持同步：GitHub 无同名仓库则创建，Push Mirror 缺失则创建
+  #   suspend - 停止同步：删除指向本方案 GitHub 仓库的 Push Mirror，保留 GitHub 仓库
+  #   disable - 同 suspend
+  #   remove  - 彻底退出：删除 Push Mirror 并删除 GitHub 仓库（不可逆）
+  state: enable
+  # GitHub 仓库可见性：false=公开，true=私有
+  private: false
+  # 可选；设置后同时收敛 Gitea 仓库与 GitHub 仓库的默认分支
+  default_branch: main
